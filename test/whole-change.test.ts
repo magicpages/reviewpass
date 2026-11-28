@@ -54,6 +54,35 @@ test('only findings on a changed file near a changed line survive, once each, as
   }
 });
 
+test('a bare finding that names its file and lines is read by the whole-change pass', async () => {
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+        file: 'src/deploy.ts',
+        lines: '10-10',
+        title: 'Wait for the new replicas before reporting success',
+        body: 'The next request can hit an old replica.',
+        settled_by: 'changed src/deploy.ts',
+      }) } }], usage: {} }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address() as { port: number };
+  try {
+    const cfg = loadConfig(mkdtempSync(join(tmpdir(), 'reviewpass-cfg-')));
+    cfg.model.endpoint = `http://127.0.0.1:${port}/v1`;
+    cfg.model.endpoints = [cfg.model.endpoint];
+    const out = await findInChange(new ModelClient(cfg), cfg, pr, [unit('src/deploy.ts', [10])], 1);
+    assert.deepEqual(out.map((f) => [f.path, f.startLine, f.settledBy?.quote]), [
+      ['src/deploy.ts', 10, 'changed src/deploy.ts'],
+    ]);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
 test('a large early diff cannot push later files out of the whole-change prompt', async () => {
   const { wholeChangePrompt } = await import('../src/review/run.js');
   const big = unit('src/big.ts', [1]);
