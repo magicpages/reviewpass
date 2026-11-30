@@ -228,6 +228,46 @@ export async function findInFile(
   return out;
 }
 
+/** Files whose content is prose, where a fence or a sentence can be the replacement. */
+const PROSE_FILE = /\.(md|mdx|markdown|txt|rst|adoc)$|(^|\/)(LICENSE|COPYING|NOTICE|README|CHANGELOG)[^/]*$/i;
+
+/**
+ * The suggestion, when it can be committed as the anchored lines' replacement.
+ *
+ * GitHub offers "Commit suggestion" on every suggestion block, and whatever is
+ * in it replaces the anchored lines verbatim. On reviewpass#35 the model filled
+ * the field with an instruction to the author ("Add a test case where the model
+ * returns…") and with prose around a fenced snippet ("Change the assertion to:"
+ * then a ``` block). Committed, either one puts English into a test file. The
+ * finding keeps its body and loses only the patch, and without the patch it no
+ * longer outranks findings that ship a real one.
+ *
+ * Two signs, both checked only outside prose files: a markdown fence, which
+ * replacement source never contains, and lines that are all sentences.
+ */
+export function applicableSuggestion(suggestion: string | undefined, path: string): string | undefined {
+  if (!suggestion?.trim()) return undefined;
+  if (PROSE_FILE.test(path)) return suggestion;
+  const lines = suggestion.split('\n').filter((l) => l.trim());
+  if (lines.some((l) => /^\s*(```|~~~)/.test(l))) return undefined;
+  if (lines.every(isSentence)) return undefined;
+  return suggestion;
+}
+
+/**
+ * A line of English addressed to the author: it starts at the margin with a
+ * capitalised word and another word, runs to several words, and has no code
+ * punctuation. Inline code spans are prose quoting code, so they count as words.
+ * Indented docstring lines, comments, `Key: value` and `SELECT` all fail the
+ * first test.
+ */
+function isSentence(line: string): boolean {
+  const bare = line.replace(/`[^`]*`/g, 'x');
+  return /^[A-Z][a-z]+ [a-z]/.test(bare)
+    && bare.trim().split(/\s+/).length >= 4
+    && !/[;{}()=<>[\]]/.test(bare);
+}
+
 function buildFinding(r: RawFinding, path: string, start: number, end: number, fp: string, sample: number): Finding {
   return {
     path,
@@ -237,7 +277,7 @@ function buildFinding(r: RawFinding, path: string, start: number, end: number, f
     category: categoryOf(r.category),
     title: r.title.trim(),
     body: r.body.trim(),
-    suggestion: r.suggestion?.trim() ? r.suggestion : undefined,
+    suggestion: applicableSuggestion(r.suggestion, path),
     siblings: (r.siblings ?? [])
       .filter((s) => s.path && s.path !== path)
       .map((s) => ({ path: s.path, startLine: s.start_line, endLine: s.end_line })),

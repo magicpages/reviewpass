@@ -872,7 +872,11 @@ export function renderFinding(f: Finding): string {
   ];
 
   if (f.suggestion) {
-    parts.push('', '```suggestion', f.suggestion.replace(/\n$/, ''), '```');
+    // A fence longer than any backtick run inside, so a suggestion for a
+    // markdown file that itself holds a ``` block does not close this one early.
+    const longest = Math.max(0, ...(f.suggestion.match(/`+/g) ?? []).map((run) => run.length));
+    const fence = '`'.repeat(Math.max(3, longest + 1));
+    parts.push('', `${fence}suggestion`, f.suggestion.replace(/\n$/, ''), fence);
   }
 
   if (f.siblings?.length) {
