@@ -155,7 +155,9 @@ That list is short on purpose. Everything else is fair to raise.
 - Give "suggestion" whenever you can write the replacement exactly: it must be
   complete, correct, and cover exactly the anchored lines. Reach for it — a
   finding that ships an applicable fix is far more likely to be acted on than the
-  same finding without one. Leave it empty rather than guess.
+  same finding without one. Leave it empty rather than guess. It is committed
+  verbatim over those lines, so it holds source only: no instruction to the
+  author, no explanation, no markdown fence.
 - Fill "settled_by" with the line that proves you are right, quoted exactly as
   it appears in the file. Usually that is not the line you are commenting on -
   it is the line a sceptical author would have to read before they could agree

@@ -28,7 +28,8 @@ export const FINDINGS_SCHEMA = {
           body: { type: 'string', description: 'Why this is wrong and what breaks. 1-4 sentences.' },
           suggestion: {
             type: 'string',
-            description: 'Replacement source for exactly the anchored lines, or "" if none applies',
+            description: 'Replacement source for exactly the anchored lines, committed verbatim: code only, no prose, '
+              + 'no markdown fence. "" if none applies',
           },
           settled_by: {
             type: 'object',
