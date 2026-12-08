@@ -257,6 +257,12 @@ export class ModelClient {
    */
   /** One warning per process, not one per request. */
   private static warnedAboutProvider = false;
+  /**
+   * Models no provider would route with `temperature`; later calls leave it out.
+   * Per client, not per process: the daemon runs reviews with different routing
+   * side by side, and one route refusing a temperature says nothing of another.
+   */
+  private readonly refusesTemperature = new Set<string>();
 
   async json<T>(messages: ChatMessage[], schema: object, opts: CallOptions = {}): Promise<CallResult<T>> {
     let lastErr: unknown;
@@ -310,12 +316,15 @@ export class ModelClient {
 
   private async raw(messages: ChatMessage[], opts: CallOptions): Promise<CallResult<string>> {
     if (this.cfg.model.backend === 'claude-code') return this.viaClaudeOrFallback(messages, opts);
+    const model = opts.model ?? this.cfg.model.name;
     const body: Record<string, unknown> = {
-      model: opts.model ?? this.cfg.model.name,
+      model,
       messages,
-      temperature: opts.temperature ?? this.cfg.model.temperature,
       max_tokens: opts.maxTokens ?? this.cfg.model.maxTokens,
     };
+    if (!this.refusesTemperature.has(model)) {
+      body.temperature = opts.temperature ?? this.cfg.model.temperature;
+    }
     // Ollama turns thinking on for any model that can do it unless told
     // otherwise, and its native `think` flag is ignored on this endpoint —
     // `reasoning_effort` is the only lever. Left unset the request is unchanged,
@@ -371,6 +380,7 @@ export class ModelClient {
     }
     let droppedZdr = false;
     let loosenedFormat = false;
+    let droppedTemperature = false;
     let rateLimited = 0;
 
     let lastErr: unknown;
@@ -420,6 +430,22 @@ export class ModelClient {
               ?? Math.min(60_000, 4_000 * 2 ** attempt));
             continue;
           }
+          // OpenRouter with `require_parameters` routes only to providers that
+          // accept every parameter sent, and reasoning models such as
+          // openai/gpt-5.6-luna take no `temperature`. The default verifier is
+          // one of them, so every verification on OpenRouter came back 404
+          // "No endpoints found that can handle the requested parameters" and
+          // each finding reached the author marked unverified. Those models
+          // ignore temperature anyway, so drop it and keep the schema. The model
+          // is remembered only once the request succeeds without it, so a 404
+          // that was about something else does not cost later calls their
+          // temperature.
+          if (res.status === 404 && 'temperature' in body
+            && /no endpoints found that can handle the requested parameters/i.test(text)) {
+            delete body.temperature;
+            droppedTemperature = true;
+            continue;
+          }
           // Not every OpenAI-compatible server implements the strict
           // `json_schema` form; several accept only `json_object`, and one that
           // does not rejects every request the reviewer makes. Ask once for the
@@ -446,6 +472,10 @@ export class ModelClient {
         // unreadable TypeError and makes the guard below dead code.
         const choice = json.choices?.[0];
         if (!choice) throw new Error(`model returned no choices: ${JSON.stringify(json).slice(0, 240)}`);
+        if (droppedTemperature && !this.refusesTemperature.has(model)) {
+          this.refusesTemperature.add(model);
+          console.error(`  no provider serves ${model} with a temperature; sending it without one`);
+        }
         this.totalPrompt += json.usage?.prompt_tokens ?? 0;
         this.totalCompletion += json.usage?.completion_tokens ?? 0;
         return {
