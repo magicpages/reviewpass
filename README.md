@@ -41,6 +41,14 @@ npx @magicpages/reviewpass init-app --org your-org
 That registers a GitHub App you own, on your machine, and prints the two secrets
 the workflow needs. Nothing is shared with anyone, including us.
 
+On a self-hosted Forgejo, copy
+[`examples/review-forgejo.yml`](examples/review-forgejo.yml) into
+`.forgejo/workflows/` instead. The action detects Forgejo from the job, posts as
+a bot user whose token you pass as `forgejo-token`, and shows its progress as a
+commit status. **[docs/forgejo.md](docs/forgejo.md)** lists what differs: thread
+replies answer in the conversation, and a review thread cannot be resolved over
+the API.
+
 Configuration is `.reviewpass.yaml` at the repository root; every key is
 optional and annotated in [`.reviewpass.example.yaml`](.reviewpass.example.yaml).
 

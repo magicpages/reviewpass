@@ -41,7 +41,7 @@ jobs:
       # dispatch rather than at review time. A missing parenthesis in it shipped
       # to a live repository and silently disabled a whole trigger.
       - name: Check the workflow conditions
-        run: node scripts/check-workflow.mjs examples/review.yml .github/workflows/ci.yml
+        run: node scripts/check-workflow.mjs examples/review.yml examples/review-forgejo.yml .github/workflows/ci.yml
 
       # The committed bundle is what actually runs when somebody writes
       # `uses: magicpages/reviewpass@v1`, and it is 4 MB of minified code that

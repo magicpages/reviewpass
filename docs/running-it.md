@@ -96,6 +96,15 @@ graph is built from the files in the workspace. A shallow checkout is fine.
 `pull-requests: write` is the only write permission needed. There is no database
 to persist and no branch to push, so `contents: read` is enough for the rest.
 
+### Forgejo
+
+On a self-hosted Forgejo the action detects the host from the job
+(`FORGEJO_ACTIONS=true`), so the workflow is the same shape with a bot user's
+token instead of an App. Copy
+[`examples/review-forgejo.yml`](../examples/review-forgejo.yml); the reviewer
+account, the three-event workflow and the table of what the Forgejo API cannot
+do are in [forgejo.md](forgejo.md).
+
 ### Sending your code somewhere
 
 Reviewing means sending your source to whichever provider serves the request. On
