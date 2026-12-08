@@ -14,8 +14,6 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created]
-  pull_request_review_comment:
-    types: [created]
 
 jobs:
   review:
@@ -24,8 +22,7 @@ jobs:
     if: >
       github.event.sender.login != (vars.REVIEWPASS_BOT || 'reviewpass')
       && (github.event_name == 'pull_request'
-        || (github.event.issue.pull_request != null
-            && contains(github.event.comment.body, '@reviewpass')))
+        || github.event.issue.pull_request != null)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -49,20 +46,38 @@ Three things to know about that file:
   the full URL so the action comes from wherever you actually host it. Forgejo
   clones it unauthenticated, so the repository has to be public, or reachable
   over a URL that needs no credentials.
-- `issue_comment` and `pull_request_review_comment` runs take the workflow from
-  the default branch. A workflow added on a pull request does not fire until it
-  lands on `main`.
+- `issue_comment` runs take the workflow from the default branch. A workflow
+  added on a pull request does not fire until it lands on `main`.
 - Forgejo reports a comment on a pull request as `issue_comment`, including a
-  reply inside a review thread. It has no `author_association`; the payload's
-  `repository.permissions` describes the sender, and the action skips a comment
-  from someone without push access.
+  reply inside a review thread, and the payload cannot tell the two apart. So the
+  workflow admits every comment and the action decides: a mention makes it a
+  command, and a comment without one is matched against the threads that are
+  waiting on an answer. Admitting nothing would lose replies; admitting
+  everything and reviewing on it would be the five-hundred-comments failure
+  again, so the action never treats a comment as a request for a review unless
+  it is addressed to the reviewer by name.
+- `pull_request_review_comment` fires when a review is submitted, not for each
+  comment in it, so it can carry neither a reply nor a command. The example
+  workflow does not listen for it.
+- It has no `author_association`; the payload's `repository.permissions`
+  describes the sender on `issue_comment`, and the action skips a comment from
+  someone without push access. On the two review events Forgejo fills that
+  block from the pull request's author instead, so the action consults it only
+  when the reviewer wrote the pull request.
 
 ## The reviewer account
 
 Forgejo has no Apps. Create a user for the reviewer, give it write access to the
 repository, and make an access token for it (Settings, Applications, Generate
-new token, scope `write:repository`). Store the token as
-`REVIEWPASS_FORGEJO_TOKEN`.
+new token, scopes `write:repository`, `write:issue` and `read:user`). Store the
+token as `REVIEWPASS_FORGEJO_TOKEN`.
+
+The three scopes are the minimum this needs, and each is required by a
+different endpoint: `write:repository` to read the pull request and post the
+review, `write:issue` to post a comment and answer a thread, `read:user` to ask
+`/user` which login the token belongs to. A token without `read:user` fails at
+`/user`; one without `write:issue` posts the review and then cannot answer
+anything in it.
 
 Whether its approval counts toward a required review is a setting of the branch
 protection rule you write, not something the token decides.
@@ -89,7 +104,7 @@ Everything below is a consequence of the Forgejo 15 API, not a choice.
 | `atSha` replays a review at an older commit | Not supported; the run fails with a clear message |
 | Daemon mode | GitHub only. Setting `daemon-url` on Forgejo fails the run with a clear message |
 | Suggestion blocks in the diff | Rendered as a code block, not as a one-click apply button |
-| `author_association` gates who may run it | Not in the payload. The action checks `repository.permissions.push` |
+| `author_association` gates who may run it | Not in the payload. The action checks `repository.permissions.push`, which on `issue_comment` describes the commenter |
 
 ## Choosing the host by hand
 

@@ -14,7 +14,11 @@ export interface EventPayload {
   number?: number;
   is_pull?: boolean;
   sender?: Person;
-  pull_request?: { number?: number; head?: { repo?: { full_name?: string } | null } };
+  pull_request?: {
+    number?: number;
+    head?: { repo?: { full_name?: string } | null };
+    user?: Person;
+  };
   issue?: { number?: number; pull_request?: unknown };
   comment?: { id?: number; body?: string; html_url?: string; in_reply_to_id?: number; user?: Person };
   review?: { type?: string; content?: string };
@@ -97,7 +101,18 @@ function forgejoTrigger(eventName: string, p: EventPayload): Trigger {
     case 'pull_request_review': {
       const actor = p.sender?.login;
       const base: Trigger = { prNumber: p.pull_request?.number, actor, answer: {} };
-      if (!canWrite(p)) return { ...base, answer: undefined, skip: `${actor ?? 'the reviewer'} does not have write access` };
+      // Forgejo fills `repository.permissions` from the pull request's author on
+      // these two events, not from the reviewer (`webhook.PullRequestReview`
+      // passes `review.Issue.Poster`). Consulting it for anyone else answers a
+      // question nobody asked: a reviewer with write access on somebody else's
+      // pull request would be judged by the author's permissions. So it decides
+      // only when the reviewer is the author, and otherwise the review is left
+      // to run as it does on GitHub, where this event carries no permissions at
+      // all.
+      const reviewerIsAuthor = actor !== undefined && p.pull_request?.user?.login === actor;
+      if (reviewerIsAuthor && !canWrite(p)) {
+        return { ...base, answer: undefined, skip: `${actor} does not have write access` };
+      }
       return base;
     }
     default: {
@@ -105,6 +120,9 @@ function forgejoTrigger(eventName: string, p: EventPayload): Trigger {
       const base = p.repository?.full_name;
       return {
         prNumber: p.pull_request?.number ?? p.number,
+        // Set so a push we caused ourselves is recognised and not reviewed
+        // again, the same way a comment of ours is.
+        actor: p.sender?.login,
         skip: head && base && head !== base ? 'the pull request comes from a fork' : undefined,
       };
     }

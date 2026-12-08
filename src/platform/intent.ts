@@ -63,6 +63,10 @@ export async function readIntent(
         if (text) out.push({ source: key, title: key, body: text.slice(0, 8_000) });
       } catch {
         // A tracker that cannot be reached is not a reason to skip the review.
+        // Anything else the command does - exits non-zero, is not installed -
+        // costs the same: the ticket text is a bonus, and refusing to review
+        // because a shell command failed would fail every review on a machine
+        // that does not have the CLI.
       }
     }
   }

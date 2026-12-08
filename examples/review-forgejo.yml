@@ -9,15 +9,14 @@ name: reviewpass
 #   a reply -> re-read the argument and answer it
 #
 # Forgejo reports a reply inside a review thread as a comment on the pull
-# request, so `issue_comment` covers both commands and replies. A pull request
-# review adds nothing the other two do not carry; it is here because a review
-# submitted by a person is a moment to answer waiting threads.
+# request, so `issue_comment` is the event a reply arrives on. It is also the
+# only one that carries a command: `pull_request_review_comment` fires when a
+# review is submitted and carries the review, not the comments in it, so it
+# cannot carry a reply or a command and adds nothing the other two do not.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
-    types: [created]
-  pull_request_review_comment:
     types: [created]
 
 concurrency:
@@ -45,12 +44,18 @@ jobs:
     # and stops a comment it should not act on, and this filter keeps those runs
     # from starting at all. Set the REVIEWPASS_BOT repository variable to the
     # reviewer's login.
+    #
+    # No mention is required here, and asking for one would break replies. A
+    # reply inside a review thread reaches the runner as an ordinary comment on
+    # the pull request: no path, no parent id, nothing that says it is an answer.
+    # So every comment is admitted and the action sorts them out - a mention
+    # makes it a command, and a comment with no mention is matched against the
+    # threads that are waiting on an answer, which costs seconds when there are
+    # none.
     if: >
       github.event.sender.login != (vars.REVIEWPASS_BOT || 'reviewpass')
       && (github.event_name == 'pull_request'
-        || (github.event_name == 'pull_request_review_comment')
-        || (github.event.issue.pull_request != null
-            && contains(github.event.comment.body, '@reviewpass')))
+        || github.event.issue.pull_request != null)
     steps:
       # Pinned to a commit: tags are mutable, so `@v7` trusts whoever can move it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +71,7 @@ jobs:
       # DEFAULT_ACTIONS_URL, which is code.forgejo.org on a default install, so
       # the full URL names the repository that holds the action. Forgejo clones
       # it without credentials: the repository has to be public.
-      - uses: https://github.com/magicpages/reviewpass@ac8876a9b8d6a1d95a6809507c052c7e0d7a4672 # v1.18.0
+      - uses: https://github.com/magicpages/reviewpass@8ce2172ee3aedecfbdcc97d3979108c72d7ba94a # Forgejo support
         id: review
         with:
           # The token of the reviewer account. Its reviews post as that user,

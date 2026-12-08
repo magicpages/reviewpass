@@ -293,6 +293,25 @@ describe('answering a reply', () => {
     assert.equal(client.canResolveThreads, false);
     assert.equal(await client.resolveThreads(), 0);
   });
+
+  test('a finding this review no longer raises stops counting as open', async () => {
+    // Nothing is resolved on Forgejo, so a thread stays open in the UI forever.
+    // Counting it as open forever would report a fixed finding as outstanding on
+    // every later review and keep a clean one from approving. Two threads, one
+    // of them gone: the count says one is left, and nothing is posted.
+    const two = thread([
+      { id: 61, pull_request_review_id: 11, path: 'src/b.ts', position: 4, original_position: 4, body: 'Other.\n<!-- reviewpass:finding:bbbb2222 -->', user: { login: 'reviewpass' }, resolver: null },
+    ]);
+    const { client, calls } = fakeForgejo(routes([], two));
+    assert.equal(await client.resolveThreads(4, new Set(['aaaa1111'])), 1);
+    assert.equal(calls.filter((c) => c.method !== 'GET').length, 0, 'no resolve call exists, so none is attempted');
+  });
+
+  test('a thread somebody else already closed is not counted twice', async () => {
+    const resolved = thread().map((c, i) => (i === 0 ? { ...c, resolver: { login: 'dev' } } : c));
+    const { client } = fakeForgejo(routes([], resolved));
+    assert.equal(await client.resolveThreads(4, new Set(['aaaa1111'])), 0);
+  });
 });
 
 describe('the walkthrough comment', () => {

@@ -67,12 +67,28 @@ describe('Forgejo events', () => {
     assert.equal(t.skip, undefined);
   });
 
-  test('a review from someone without write access is skipped', () => {
+  test('a review on a pull request from someone without write access is skipped', () => {
+    // Forgejo builds `repository.permissions` from the pull request's author on
+    // this event, so it says something about the reviewer only when they wrote
+    // the pull request - and the review webhook really does report the author
+    // as both.
     const t = parseTrigger('forgejo', 'pull_request_review_comment', {
-      pull_request: { number: 3 }, repository: repository(false), sender: { login: 'drive-by' },
+      pull_request: { number: 3, user: { login: 'drive-by' } }, repository: repository(false), sender: { login: 'drive-by' },
     });
     assert.match(t.skip ?? '', /drive-by does not have write access/);
     assert.equal(t.answer, undefined);
+  });
+
+  test('a review from somebody else is not judged by the pull request author', () => {
+    // The author of the pull request is a contributor with no push access; the
+    // maintainer reviewing it has it. Reading `repository.permissions` here
+    // would skip the maintainer's review on the author's standing.
+    const t = parseTrigger('forgejo', 'pull_request_review_comment', {
+      pull_request: { number: 3, user: { login: 'contributor' } }, repository: repository(false), sender: { login: 'maintainer' },
+    });
+    assert.equal(t.skip, undefined);
+    assert.deepEqual(t.answer, {});
+    assert.equal(t.actor, 'maintainer');
   });
 
   test('a pull_request event reads the number, and its permissions block is not consulted', () => {
@@ -83,6 +99,15 @@ describe('Forgejo events', () => {
     assert.equal(t.prNumber, 3);
     assert.equal(t.skip, undefined, 'on this event the block describes the repository, not the sender');
     assert.equal(t.answer, undefined);
+  });
+
+  test('a push carries its sender, so our own push is not reviewed again', () => {
+    const t = parseTrigger('forgejo', 'pull_request', {
+      action: 'synchronize', number: 3,
+      pull_request: { number: 3, head: { repo: { full_name: 'owner/demo' } }, user: { login: 'author' } },
+      repository: repository(true), sender: { login: 'reviewpass' },
+    });
+    assert.equal(t.actor, 'reviewpass');
   });
 
   test('a pull request from a fork is skipped', () => {

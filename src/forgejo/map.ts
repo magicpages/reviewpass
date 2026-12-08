@@ -94,8 +94,16 @@ export function diffByPath(diff: string): Map<string, string> {
 function pathOf(header: string[]): string | undefined {
   const plus = header.find((l) => l.startsWith('+++ '));
   const minus = header.find((l) => l.startsWith('--- '));
-  const named = plus && !plus.includes('/dev/null') ? plus : minus;
-  return named ? stripPrefix(unquote(named.slice(4).replace(/\t.*$/, ''))) : undefined;
+  // The whole path, not a substring of it: `dev/null.ts` is a file somebody can
+  // add, and `includes('/dev/null')` reads its header as a deletion and looks
+  // for the path in the `---` line, which names nothing the review can use.
+  const named = plus && pathFromHeader(plus) !== '/dev/null' ? plus : minus;
+  return named ? stripPrefix(pathFromHeader(named)) : undefined;
+}
+
+/** The path a `+++`/`---` header names, without its timestamp. */
+function pathFromHeader(line: string): string {
+  return unquote(line.slice(4).replace(/\t.*$/, ''));
 }
 
 function stripPrefix(p: string): string | undefined {

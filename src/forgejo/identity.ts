@@ -26,7 +26,13 @@ export async function resolveForgejoIdentity(
   // The login is how we recognise our own comments, and the name people mention.
   const login = await new ForgejoClient({ token, apiUrl: forgejoApiUrl(), owner: '', repo: '' }).whoami();
   if (opts.token?.trim()) {
-    log(login ? `Reviewing as ${login}` : 'Reviewing as the owner of forgejo-token');
+    // whoami() answers undefined when `/user` cannot be read, which is what a
+    // token without `read:user` gets. Saying "reviewing as the owner of
+    // forgejo-token" there claims a fact this does not have, and the run then
+    // cannot tell its own comments from anybody else's.
+    log(login
+      ? `Reviewing as ${login}`
+      : 'Reviewing with forgejo-token, but /user could not be read, so our own comments cannot be recognised by login. Add the read:user scope to the token.');
   } else {
     log('No forgejo-token: reviewing with the job token (approvals will not count toward branch protection)');
   }

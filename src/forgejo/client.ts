@@ -479,9 +479,7 @@ export class ForgejoClient implements Platform {
       }
     }
 
-    const isOurs = (c: FjComment) =>
-      (c.body ?? '').includes(WALKTHROUGH_MARKER) || FINDING_RE.test(c.body ?? '') ||
-      (this.selfLogin ? c.user?.login === this.selfLogin : false);
+    const isOurs = (c: FjComment) => this.isOurs(c);
 
     const out: Rebuttal[] = [];
     for (const t of threads) {
@@ -519,8 +517,26 @@ export class ForgejoClient implements Platform {
   /** Forgejo has no API for it. The thread stays open until a person closes it. */
   async resolveThreadById(): Promise<void> {}
 
-  async resolveThreads(): Promise<number> {
-    return 0;
+  /**
+   * How many of these findings are no longer open, which on Forgejo is not the
+   * same as how many threads were closed.
+   *
+   *
+   * There is no resolve call, so a thread stays open in the UI until a person
+   * closes it, and the count the pipeline keeps would only ever climb: every
+   * finding we raised once, and somebody fixed, would be reported as still open
+   * and would keep a clean review from approving. A finding this review does not
+   * raise again is settled for that purpose whatever the thread looks like, so
+   * it counts here and nothing is posted.
+   */
+  async resolveThreads(number: number, fingerprints: Set<string> = new Set()): Promise<number> {
+    if (!fingerprints.size) return 0;
+    const threads = await this.loadThreads(number);
+    return threads.filter((t) => {
+      if (t.resolved) return false;
+      const fp = FINDING_RE.exec(t.comments[0]?.body ?? '')?.[1];
+      return fp !== undefined && fingerprints.has(fp);
+    }).length;
   }
 
   // -- memory ---------------------------------------------------------------
@@ -534,7 +550,12 @@ export class ForgejoClient implements Platform {
       const threads: MemoryThread[] = [];
       for (const pr of pulls) {
         for (const t of await this.loadThreads(pr.number)) {
-          threads.push({ number: pr.number, path: t.path, comments: t.comments.map((c) => ({ body: c.body ?? '' })) });
+          // Only what other people wrote. A finding of ours sits in the thread as
+          // its first comment and reads, to the derivation, exactly like a reply
+          // that argues with us: without the author, every finding we ever posted
+          // would come back as a correction and be suppressed on sight.
+          const others = t.comments.filter((c) => !this.isOurs(c)).map((c) => ({ body: c.body ?? '' }));
+          if (others.length) threads.push({ number: pr.number, path: t.path, comments: others });
         }
       }
       return memoryFromThreads(threads, limit, opts.log);
@@ -542,6 +563,19 @@ export class ForgejoClient implements Platform {
       opts.log?.(`could not recall earlier reviews (${String(err).slice(0, 100)})`);
       return { rejected: new Set(), learnings: [] };
     }
+  }
+
+  /**
+   * Whether a comment came from us.
+   *
+   * The login when the token's owner is known, since that is the account the
+   * comment was posted as. The markers cover the case where it is not: every
+   * walkthrough and every finding carries one, and a comment of ours without
+   * either is a reply in the conversation.
+   */
+  private isOurs(c: FjComment): boolean {
+    if (this.selfLogin) return c.user?.login === this.selfLogin;
+    return (c.body ?? '').includes(WALKTHROUGH_MARKER) || FINDING_RE.test(c.body ?? '');
   }
 
   /** The login behind the token. */
