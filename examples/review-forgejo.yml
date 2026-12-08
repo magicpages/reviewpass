@@ -40,22 +40,27 @@ jobs:
     # Who may start a run. The job holds the model subscription token on a
     # self-hosted runner, so a comment runs only when somebody with write access
     # wrote it, and never when the reviewer wrote it. Forgejo has no
-    # `author_association`; the action itself checks `repository.permissions`
-    # and stops a comment it should not act on, and this filter keeps those runs
-    # from starting at all. Set the REVIEWPASS_BOT repository variable to the
-    # reviewer's login.
+    # `author_association`, but on `issue_comment` the payload's
+    # `repository.permissions` describes the commenter, so the filter checks
+    # push access before any step sees a secret. The action checks it again.
+    # Set the REVIEWPASS_BOT repository variable to the reviewer's login.
     #
     # No mention is required here, and asking for one would break replies. A
     # reply inside a review thread reaches the runner as an ordinary comment on
     # the pull request: no path, no parent id, nothing that says it is an answer.
-    # So every comment is admitted and the action sorts them out - a mention
-    # makes it a command, and a comment with no mention is matched against the
-    # threads that are waiting on an answer, which costs seconds when there are
-    # none.
+    # So every comment from a writer is admitted and the action sorts them out -
+    # a mention makes it a command, and a comment with no mention is matched
+    # against the threads that are waiting on an answer, which costs seconds
+    # when there are none.
+    #
+    # `github.event.issue.pull_request` is tested for truth, not compared with
+    # null: Forgejo evaluates `!= null` as true when the field is null, so the
+    # comparison would start a run for every comment on a plain issue.
     if: >
       github.event.sender.login != (vars.REVIEWPASS_BOT || 'reviewpass')
       && (github.event_name == 'pull_request'
-        || github.event.issue.pull_request != null)
+        || (github.event.issue.pull_request
+          && github.event.repository.permissions.push))
     steps:
       # Pinned to a commit: tags are mutable, so `@v7` trusts whoever can move it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
