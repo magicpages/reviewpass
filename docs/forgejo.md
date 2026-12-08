@@ -22,13 +22,14 @@ jobs:
     if: >
       github.event.sender.login != (vars.REVIEWPASS_BOT || 'reviewpass')
       && (github.event_name == 'pull_request'
-        || github.event.issue.pull_request != null)
+        || (github.event.issue.pull_request
+          && github.event.repository.permissions.push))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', github.event.issue.number) }}
           persist-credentials: false
-      - uses: https://github.com/magicpages/reviewpass@ac8876a9b8d6a1d95a6809507c052c7e0d7a4672
+      - uses: https://github.com/magicpages/reviewpass@8c4901c8c0747e89534f735af58c76c571e56d93
         with:
           forgejo-token: ${{ secrets.REVIEWPASS_FORGEJO_TOKEN }}
     env:
@@ -49,21 +50,26 @@ Three things to know about that file:
 - `issue_comment` runs take the workflow from the default branch. A workflow
   added on a pull request does not fire until it lands on `main`.
 - Forgejo reports a comment on a pull request as `issue_comment`, including a
-  reply inside a review thread, and the payload cannot tell the two apart. So the
-  workflow admits every comment and the action decides: a mention makes it a
-  command, and a comment without one is matched against the threads that are
-  waiting on an answer. Admitting nothing would lose replies; admitting
-  everything and reviewing on it would be the five-hundred-comments failure
-  again, so the action never treats a comment as a request for a review unless
-  it is addressed to the reviewer by name.
+  reply inside a review thread, and the payload cannot tell the two apart. So
+  the workflow admits every comment from a writer and the action decides: a
+  mention makes it a command, and a comment without one is matched against the
+  threads that are waiting on an answer. Admitting nothing would lose replies;
+  admitting everything and reviewing on it would be the five-hundred-comments
+  failure again, so the action never treats a comment as a request for a review
+  unless it is addressed to the reviewer by name.
 - `pull_request_review_comment` fires when a review is submitted, not for each
   comment in it, so it can carry neither a reply nor a command. The example
   workflow does not listen for it.
 - It has no `author_association`; the payload's `repository.permissions`
-  describes the sender on `issue_comment`, and the action skips a comment from
-  someone without push access. On the two review events Forgejo fills that
-  block from the pull request's author instead, so the action consults it only
-  when the reviewer wrote the pull request.
+  describes the sender on `issue_comment`, so the workflow starts a comment run
+  only for someone with push access, and the action checks it again. On the two
+  review events Forgejo fills that block from the pull request's author
+  instead, so the action consults it only when the reviewer wrote the pull
+  request.
+- Compare nothing with `null`. Forgejo evaluates
+  `github.event.issue.pull_request != null` as true when the field is null, so
+  that filter starts a run for every comment on a plain issue. Test the field
+  for truth instead, as the example does.
 
 ## The reviewer account
 
