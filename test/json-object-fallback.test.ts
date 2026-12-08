@@ -117,6 +117,41 @@ test('a refused json_schema is retried as json_object with the schema in the pro
   });
 });
 
+// OpenRouter with require_parameters finds no provider for a reasoning model
+// asked for a temperature, and every verification failed open as unverified.
+test('a model no provider serves with a temperature is asked without one, and only once', async () => {
+  const unroutable = JSON.stringify({ error: {
+    message: 'No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection',
+    code: 404,
+  } });
+  await withStub((body, res) => {
+    if (body.model === 'reasoning/no-temperature' && 'temperature' in body) {
+      res.statusCode = 404;
+      res.setHeader('content-type', 'application/json');
+      res.end(unroutable);
+      return;
+    }
+    reply(res, '{"findings":[]}');
+  }, async (base, bodies) => {
+    const client = new ModelClient(config(base));
+    const messages: ChatMessage[] = [{ role: 'system', content: 'Review.' }, { role: 'user', content: 'code' }];
+    const opts = { model: 'reasoning/no-temperature', temperature: 0.1 };
+
+    assert.deepEqual((await client.json(messages, FINDINGS_SCHEMA, opts)).value, { findings: [] });
+    assert.equal(bodies.length, 2);
+    assert.ok(!('temperature' in bodies[1]!));
+    assert.match(JSON.stringify(bodies[1]!.response_format), /"type":"json_schema"/,
+      'the schema is not what the provider refused, so it stays');
+
+    await client.json(messages, FINDINGS_SCHEMA, opts);
+    assert.equal(bodies.length, 3, 'a later call must not pay the failed round trip again');
+    assert.ok(!('temperature' in bodies[2]!));
+
+    await client.json(messages, FINDINGS_SCHEMA, { model: 'other/model', temperature: 0.1 });
+    assert.equal(bodies[3]!.temperature, 0.1, 'only the refusing model loses its temperature');
+  });
+});
+
 test('a reply whose findings all lack line numbers is a failure, not a clean file', async () => {
   const noLines = JSON.stringify({ findings: [
     { title: 'Guard the empty list', body: 'items may be empty.' },

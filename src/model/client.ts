@@ -257,6 +257,8 @@ export class ModelClient {
    */
   /** One warning per process, not one per request. */
   private static warnedAboutProvider = false;
+  /** Models no provider would route with `temperature`; later calls leave it out. */
+  private static refusesTemperature = new Set<string>();
 
   async json<T>(messages: ChatMessage[], schema: object, opts: CallOptions = {}): Promise<CallResult<T>> {
     let lastErr: unknown;
@@ -310,12 +312,15 @@ export class ModelClient {
 
   private async raw(messages: ChatMessage[], opts: CallOptions): Promise<CallResult<string>> {
     if (this.cfg.model.backend === 'claude-code') return this.viaClaudeOrFallback(messages, opts);
+    const model = opts.model ?? this.cfg.model.name;
     const body: Record<string, unknown> = {
-      model: opts.model ?? this.cfg.model.name,
+      model,
       messages,
-      temperature: opts.temperature ?? this.cfg.model.temperature,
       max_tokens: opts.maxTokens ?? this.cfg.model.maxTokens,
     };
+    if (!ModelClient.refusesTemperature.has(model)) {
+      body.temperature = opts.temperature ?? this.cfg.model.temperature;
+    }
     // Ollama turns thinking on for any model that can do it unless told
     // otherwise, and its native `think` flag is ignored on this endpoint —
     // `reasoning_effort` is the only lever. Left unset the request is unchanged,
@@ -418,6 +423,21 @@ export class ModelClient {
             if (!willRetry) break;
             await sleep(retryAfterMs(res.headers.get('retry-after'))
               ?? Math.min(60_000, 4_000 * 2 ** attempt));
+            continue;
+          }
+          // OpenRouter with `require_parameters` routes only to providers that
+          // accept every parameter sent, and reasoning models such as
+          // openai/gpt-5.6-luna take no `temperature`. The default verifier is
+          // one of them, so every verification on OpenRouter came back 404
+          // "No endpoints found that can handle the requested parameters" and
+          // each finding reached the author marked unverified. Those models
+          // ignore temperature anyway, so drop it, keep the schema, and
+          // remember the model so the rest of the review asks only once.
+          if ('temperature' in body
+            && /no endpoints found that can handle the requested parameters/i.test(text)) {
+            delete body.temperature;
+            ModelClient.refusesTemperature.add(model);
+            console.error(`  no provider serves ${model} with a temperature; sending it without one`);
             continue;
           }
           // Not every OpenAI-compatible server implements the strict
