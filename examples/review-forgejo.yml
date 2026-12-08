@@ -71,7 +71,7 @@ jobs:
       # DEFAULT_ACTIONS_URL, which is code.forgejo.org on a default install, so
       # the full URL names the repository that holds the action. Forgejo clones
       # it without credentials: the repository has to be public.
-      - uses: https://github.com/magicpages/reviewpass@f6cbcd4b4fdd4d2fbcaedb68b4dee91ec567d6bc # v1.19.0
+      - uses: https://github.com/magicpages/reviewpass@8c4901c8c0747e89534f735af58c76c571e56d93 # v1.19.2
         id: review
         with:
           # The token of the reviewer account. Its reviews post as that user,
