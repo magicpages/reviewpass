@@ -119,11 +119,12 @@ test('a refused json_schema is retried as json_object with the schema in the pro
 
 // OpenRouter with require_parameters finds no provider for a reasoning model
 // asked for a temperature, and every verification failed open as unverified.
+const unroutable = JSON.stringify({ error: {
+  message: 'No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection',
+  code: 404,
+} });
+
 test('a model no provider serves with a temperature is asked without one, and only once', async () => {
-  const unroutable = JSON.stringify({ error: {
-    message: 'No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection',
-    code: 404,
-  } });
   await withStub((body, res) => {
     if (body.model === 'reasoning/no-temperature' && 'temperature' in body) {
       res.statusCode = 404;
@@ -145,10 +146,35 @@ test('a model no provider serves with a temperature is asked without one, and on
 
     await client.json(messages, FINDINGS_SCHEMA, opts);
     assert.equal(bodies.length, 3, 'a later call must not pay the failed round trip again');
+    assert.equal(bodies[2]!.model, 'reasoning/no-temperature');
     assert.ok(!('temperature' in bodies[2]!));
 
     await client.json(messages, FINDINGS_SCHEMA, { model: 'other/model', temperature: 0.1 });
     assert.equal(bodies[3]!.temperature, 0.1, 'only the refusing model loses its temperature');
+
+    await new ModelClient(config(base)).json(messages, FINDINGS_SCHEMA, opts);
+    assert.equal(bodies[4]!.temperature, 0.1,
+      'another client may route elsewhere, so it does not inherit this one\'s refusals');
+  });
+});
+
+test('a temperature is kept when dropping it was not what the provider wanted', async () => {
+  await withStub((body, res) => {
+    res.statusCode = body.model === 'bad-request/model' ? 400 : 404;
+    res.setHeader('content-type', 'application/json');
+    res.end(unroutable);
+  }, async (base, bodies) => {
+    const client = new ModelClient(config(base));
+    const messages: ChatMessage[] = [{ role: 'system', content: 'Review.' }, { role: 'user', content: 'code' }];
+    const opts = { model: 'unroutable/model', temperature: 0.1 };
+
+    await assert.rejects(client.json(messages, FINDINGS_SCHEMA, opts));
+    assert.equal(bodies.length, 2, 'one retry without the temperature, then the real failure');
+    await assert.rejects(client.json(messages, FINDINGS_SCHEMA, opts));
+    assert.equal(bodies[2]!.temperature, 0.1, 'a retry that also failed proves nothing about temperature');
+
+    await assert.rejects(client.json(messages, FINDINGS_SCHEMA, { model: 'bad-request/model', temperature: 0.1 }));
+    assert.equal(bodies.length, 5, 'only OpenRouter\'s 404 means no provider; a 400 is not retried');
   });
 });
 
