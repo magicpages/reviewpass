@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { addedLineNumbers } from '../context/select.js';
 import type { ChangedFile, Finding, PullRequestContext } from '../types.js';
-import type { ExistingReview, ReviewPlan } from '../github/client.js';
+import type { ExistingReview, ReviewPlan } from '../platform/common.js';
+import type { DerivedMemory } from '../store/derive.js';
 
 /**
  * A review of local changes, with no pull request behind it.
@@ -119,10 +120,12 @@ export class LocalSource {
   async dismissStaleReviews(): Promise<number> { return 0; }
 
   /**
-   * No API client, which is what disables cross-review recall.
+   * Nothing to recall.
    *
    * Local reviews have no pull-request history to read corrections back from.
    * That costs memory of other reviews, not correctness of this one.
    */
-  readonly raw = undefined;
+  async recallMemory(): Promise<DerivedMemory> {
+    return { rejected: new Set(), learnings: [] };
+  }
 }

@@ -1,4 +1,4 @@
-import type { Rebuttal } from '../github/client.js';
+import type { Rebuttal } from '../platform/common.js';
 
 /**
  * Answering a maintainer who pushed back on a finding.

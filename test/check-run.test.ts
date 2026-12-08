@@ -9,7 +9,8 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { GitHubClient, actionsRunUrl, workflowCheckIsOnTheCommit } from '../src/github/client.js';
+import { GitHubClient } from '../src/github/client.js';
+import { actionsRunUrl, workflowCheckIsOnTheCommit } from '../src/platform/common.js';
 import { renderCheckVerdict } from '../src/review/render.js';
 
 function clientWithChecks(createFails = false) {

@@ -53,15 +53,66 @@ const ACCEPTANCE = /^\s*(fixed|done|good catch|thanks|addressed|resolved|applied
 const DECLINED = /\b(no change|no defect|no action|nothing to change|not fixing|already (fixed|covered|present|handled)|no bug|no issue)s?\b/i;
 const confirms = (body: string) => ACCEPTANCE.test(body) && !DECLINED.test(body.slice(0, 200));
 
+export interface MemoryOptions {
+  pullRequests?: number;
+  log?: (m: string) => void;
+}
+
+/** A review thread from an earlier pull request, oldest comment first. */
+export interface MemoryThread {
+  number: number;
+  path: string | null;
+  comments: { body: string }[];
+}
+
+/**
+ * What the threads teach: which of our findings were argued down, and why.
+ * The platform clients fetch threads their own way and hand them here.
+ */
+export function memoryFromThreads(threads: MemoryThread[], limit: number, log?: (m: string) => void): DerivedMemory {
+  const rejected = new Set<string>();
+  const learnings: DerivedMemory['learnings'] = [];
+
+  for (const thread of threads) {
+    const root = thread.comments[0];
+    if (!root) continue;
+
+    // Only our own threads carry a fingerprint, and only those can be
+    // matched against a finding raised later.
+    const fingerprint = FINDING_RE.exec(root.body)?.[1];
+    if (!fingerprint) continue;
+
+    const replies = thread.comments.slice(1).filter((c) => c.body.trim());
+    if (!replies.length) continue;
+
+    // A reply that just says "fixed" confirms the finding; it is not a
+    // correction and teaches nothing. A reply that argues is the signal.
+    const corrections = replies.filter((r) => !confirms(r.body));
+    if (!corrections.length) continue;
+
+    rejected.add(fingerprint);
+    for (const c of corrections) {
+      const content = c.body.replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 600);
+      if (content.length > 20) {
+        learnings.push({ content, sourcePr: thread.number, path: thread.path ?? undefined });
+      }
+    }
+  }
+
+  log?.(
+    `Recalled ${learnings.length} correction(s) and ${rejected.size} rejected finding(s) ` +
+    `from the last ${limit} pull requests`,
+  );
+  return { rejected, learnings };
+}
+
 export async function deriveMemory(
   kit: Octokit,
   owner: string,
   repo: string,
-  opts: { pullRequests?: number; log?: (m: string) => void } = {},
+  opts: MemoryOptions = {},
 ): Promise<DerivedMemory> {
   const limit = opts.pullRequests ?? 50;
-  const rejected = new Set<string>();
-  const learnings: DerivedMemory['learnings'] = [];
 
   try {
     const data = await kit.graphql<{
@@ -97,44 +148,17 @@ export async function deriveMemory(
       { owner, name: repo, limit },
     );
 
-    for (const pr of data.repository.pullRequests.nodes) {
-      for (const thread of pr.reviewThreads.nodes) {
-        const comments = thread.comments.nodes;
-        const root = comments[0];
-        if (!root) continue;
-
-        // Only our own threads carry a fingerprint, and only those can be
-        // matched against a finding raised later.
-        const fingerprint = FINDING_RE.exec(root.body)?.[1];
-        if (!fingerprint) continue;
-
-        const replies = comments.slice(1).filter((c: { body: string }) => c.body.trim());
-        if (!replies.length) continue;
-
-        // A reply that just says "fixed" confirms the finding; it is not a
-        // correction and teaches nothing. A reply that argues is the signal.
-        const corrections = replies.filter((r: { body: string }) => !confirms(r.body));
-        if (!corrections.length) continue;
-
-        rejected.add(fingerprint);
-        for (const c of corrections) {
-          const content = c.body.replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 600);
-          if (content.length > 20) {
-            learnings.push({ content, sourcePr: pr.number, path: thread.path ?? undefined });
-          }
-        }
-      }
-    }
-
-    opts.log?.(
-      `Recalled ${learnings.length} correction(s) and ${rejected.size} rejected finding(s) ` +
-      `from the last ${limit} pull requests`,
+    return memoryFromThreads(
+      data.repository.pullRequests.nodes.flatMap((pr) =>
+        pr.reviewThreads.nodes.map((t) => ({ number: pr.number, path: t.path, comments: t.comments.nodes })),
+      ),
+      limit,
+      opts.log,
     );
   } catch (err) {
     // Memory is an optimisation. A rate limit or a permissions gap costs recall
     // of other pull requests, not the review of this one.
     opts.log?.(`could not recall earlier reviews (${String(err).slice(0, 100)})`);
+    return { rejected: new Set(), learnings: [] };
   }
-
-  return { rejected, learnings };
 }

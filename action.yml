@@ -19,16 +19,30 @@ inputs:
     description: >-
       Numeric id of a GitHub App you own. Set together with private-key to review
       under your own bot identity, whose approvals do count. Run
-      `npx @magicpages/reviewpass init-app` to create one.
+      `npx @magicpages/reviewpass init-app` to create one. GitHub only.
     required: false
   private-key:
     description: 'The App private key (the whole .pem). Store it as a secret.'
     required: false
+  forgejo-token:
+    description: >-
+      Forgejo only. Access token of the reviewer account, a bot user with write
+      access to the repository. Reviews post as that user, and a branch
+      protection rule can count its approvals. Without it the job token is used,
+      whose approvals do not count. Store it as a secret.
+    required: false
+  platform:
+    description: >-
+      github, forgejo or auto. auto picks forgejo when the job runs on Forgejo
+      Actions (FORGEJO_ACTIONS=true) and github otherwise.
+    required: false
+    default: 'auto'
   daemon-url:
     description: >-
       URL of reviewpassd on the runner host, e.g. http://127.0.0.1:8787. When set,
       the Action posts the job there and the daemon does the work using its own
       mirror, database and model. Leave unset to run the pipeline in this job.
+      GitHub only; Forgejo runs the pipeline in the job.
     required: false
   daemon-token:
     description: 'Shared secret, if reviewpassd was started with REVIEWPASS_TOKEN.'

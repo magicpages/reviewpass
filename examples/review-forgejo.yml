@@ -1,0 +1,113 @@
+# Copy this into `.forgejo/workflows/` of the repository you want reviewed.
+# It does not run here; it is an example. See docs/forgejo.md for what differs
+# from the GitHub workflow.
+name: reviewpass
+
+# Two kinds of event, two kinds of work.
+#
+#   a push  -> re-read the code and review it
+#   a reply -> re-read the argument and answer it
+#
+# Forgejo reports a reply inside a review thread as a comment on the pull
+# request, so `issue_comment` is the event a reply arrives on. It is also the
+# only one that carries a command: `pull_request_review_comment` fires when a
+# review is submitted and carries the review, not the comments in it, so it
+# cannot carry a reply or a command and adds nothing the other two do not.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  # Keyed on the pull request so a superseded push does not queue behind a stale
+  # run. The comment id is part of the key so two people answering two findings
+  # run in parallel. Empty on push events, which is what lets them coalesce.
+  group: reviewpass-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name }}-${{ github.event.comment.id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    # The inference box only, the same as on GitHub: reviews run through the
+    # Claude Code CLI installed there for the runner user, and `ci` is the label
+    # only its runners carry.
+    runs-on: [self-hosted, Linux, ci]
+    timeout-minutes: 60
+    # Who may start a run. The job holds the model subscription token on a
+    # self-hosted runner, so a comment runs only when somebody with write access
+    # wrote it, and never when the reviewer wrote it. Forgejo has no
+    # `author_association`; the action itself checks `repository.permissions`
+    # and stops a comment it should not act on, and this filter keeps those runs
+    # from starting at all. Set the REVIEWPASS_BOT repository variable to the
+    # reviewer's login.
+    #
+    # No mention is required here, and asking for one would break replies. A
+    # reply inside a review thread reaches the runner as an ordinary comment on
+    # the pull request: no path, no parent id, nothing that says it is an answer.
+    # So every comment is admitted and the action sorts them out - a mention
+    # makes it a command, and a comment with no mention is matched against the
+    # threads that are waiting on an answer, which costs seconds when there are
+    # none.
+    if: >
+      github.event.sender.login != (vars.REVIEWPASS_BOT || 'reviewpass')
+      && (github.event_name == 'pull_request'
+        || github.event.issue.pull_request != null)
+    steps:
+      # Pinned to a commit: tags are mutable, so `@v7` trusts whoever can move it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request head, never the merge ref and never the default
+          # branch: `issue_comment` carries no `pull_request` object, and
+          # `github.ref` there resolves to the default branch. Checking that out
+          # would review `main` while reporting against this pull request.
+          ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', github.event.issue.number) }}
+          persist-credentials: false
+
+      # A bare `magicpages/reviewpass@v1` resolves against the instance's
+      # DEFAULT_ACTIONS_URL, which is code.forgejo.org on a default install, so
+      # the full URL names the repository that holds the action. Forgejo clones
+      # it without credentials: the repository has to be public.
+      - uses: https://github.com/magicpages/reviewpass@8ce2172ee3aedecfbdcc97d3979108c72d7ba94a # Forgejo support
+        id: review
+        with:
+          # The token of the reviewer account. Its reviews post as that user,
+          # and a branch protection rule can count its approvals. Without the
+          # input the job token is used, whose approvals never count.
+          forgejo-token: ${{ secrets.REVIEWPASS_FORGEJO_TOKEN }}
+        env:
+          # Deliberately set here and not only in `.reviewpass.yaml`:
+          # comment-triggered runs take this workflow from the default branch but
+          # check out the pull request head, so the file in the workspace is not
+          # trusted. Env is applied after the file, so a pull request cannot
+          # switch the backend to an endpoint of its own choosing.
+          REVIEWPASS_BACKEND: claude-code
+          REVIEWPASS_CLAUDE_TOKENS: ${{ secrets.REVIEWPASS_CLAUDE_TOKENS }}
+          REVIEWPASS_MODEL: sonnet
+          REVIEWPASS_VERIFY_MODEL: sonnet
+          REVIEWPASS_REASONING_EFFORT: low
+          REVIEWPASS_CONCURRENCY: 4
+          # When every Claude token is at its usage limit, calls go to an open
+          # model through OpenRouter instead of refusing the review.
+          REVIEWPASS_FALLBACK_ENDPOINT: https://openrouter.ai/api/v1
+          REVIEWPASS_FALLBACK_MODEL: z-ai/glm-5.3-flash
+          REVIEWPASS_FALLBACK_REASONING_EFFORT: low
+          REVIEWPASS_FALLBACK_PROVIDER: '{"only":["inceptron"],"allow_fallbacks":false}'
+          REVIEWPASS_FALLBACK_API_KEY: ${{ secrets.REVIEWPASS_FALLBACK_API_KEY }}
+
+      # An unreached endpoint must go red, not green. The action softens a
+      # blocked run into a warning and a `warning` commit status, so the step
+      # exits 0 while nothing was reviewed. Blocked is computed only when every
+      # unit failed, so a blocked run always reports 0 reviewed and at least one
+      # failed; an empty selection yields 0 and 0 and passes here.
+      - name: Fail when nothing was reviewed
+        if: >
+          steps.review.outputs.reviewed-files == '0'
+          && steps.review.outputs.failed-files != ''
+          && steps.review.outputs.failed-files != '0'
+        run: |
+          echo "::error::reviewpass reviewed nothing: every unit failed. See the step above for the reason."
+          exit 1

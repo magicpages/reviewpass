@@ -1,8 +1,13 @@
 import { envAny } from './config/index.js';
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { resolveIdentity, apiBaseUrl } from './github/auth.js';
+import { resolveIdentity } from './github/auth.js';
+import { resolveForgejoIdentity } from './forgejo/identity.js';
 import { parseDirective, helpText } from './github/commands.js';
+import { detectPlatform, createPlatform } from './platform/select.js';
+import { parseTrigger, type EventPayload } from './platform/event.js';
+import type { PlatformKind } from './platform/index.js';
+import { actionsRunUrl, workflowCheckIsOnTheCommit } from './platform/common.js';
 import { runReview } from './pipeline.js';
 
 /**
@@ -88,7 +93,9 @@ function tokenRenewer(owner: string, repo: string): (() => Promise<string>) | un
   };
 }
 
-async function standalone(token: string, prNumber: number, selfLogin?: string, forceFull = false): Promise<void> {
+async function standalone(
+  platform: PlatformKind, token: string, prNumber: number, selfLogin?: string, forceFull = false,
+): Promise<void> {
   const ctx = github.context;
   const profile = core.getInput('profile');
   // A crash must not leave the progress note saying a review is under way.
@@ -97,9 +104,8 @@ async function standalone(token: string, prNumber: number, selfLogin?: string, f
   // raise" for a review that never ran.
   const onCrash = async (err: unknown) => {
     try {
-      const { GitHubClient } = await import('./github/client.js');
       const { renderProgressNotice } = await import('./review/render.js');
-      const gh = new GitHubClient(token, ctx.repo.owner, ctx.repo.repo, selfLogin);
+      const gh = createPlatform(platform, { token, owner: ctx.repo.owner, repo: ctx.repo.repo, selfLogin });
       const id = await gh.findWalkthroughId(prNumber);
       if (!id) return;
       await gh.upsertWalkthrough(prNumber, renderProgressNotice({ headSha: '' }, {
@@ -123,20 +129,19 @@ async function standalone(token: string, prNumber: number, selfLogin?: string, f
   //
   // Best-effort — if the App has no `checks: write`, the review proceeds
   // exactly as before.
-  const { GitHubClient: Client, actionsRunUrl, workflowCheckIsOnTheCommit } =
-    await import('./github/client.js');
   const ownCheckIsOnTheCommit = workflowCheckIsOnTheCommit(ctx.eventName);
-  const checks = new Client(token, ctx.repo.owner, ctx.repo.repo, selfLogin);
+  const checks = createPlatform(platform, { token, owner: ctx.repo.owner, repo: ctx.repo.repo, selfLogin });
   const headSha = ownCheckIsOnTheCommit ? undefined : await checks.headShaOf(prNumber);
   const checkId = headSha ? await checks.startCheck(headSha, actionsRunUrl()) : undefined;
   if (headSha && !checkId) {
-    core.info('could not open a check run (the App may lack `checks: write`); reviewing anyway');
+    core.info('could not open a check run or commit status (the token may lack permission); reviewing anyway');
   }
 
   let outcome: Awaited<ReturnType<typeof runReview>>;
   try {
     outcome = await runReview({
       token,
+      platform,
       selfLogin,
       renewToken: tokenRenewer(ctx.repo.owner, ctx.repo.repo),
       owner: ctx.repo.owner,
@@ -240,30 +245,44 @@ async function commentViaDaemon(url: string, token: string, prNumber: number): P
 
 async function main() {
   const ctx = github.context;
-  const identity = await resolveIdentity({
-    appId: core.getInput('app-id'),
-    privateKey: core.getInput('private-key'),
-    token: core.getInput('github-token') || process.env.GITHUB_TOKEN,
-    owner: ctx.repo.owner,
-    repo: ctx.repo.repo,
-  }, core.info);
+  const platform = detectPlatform(core.getInput('platform'));
+  core.info(`Platform: ${platform}`);
+  const identity = platform === 'forgejo'
+    ? await resolveForgejoIdentity({
+        token: core.getInput('forgejo-token'),
+        fallbackToken: core.getInput('github-token') || process.env.GITHUB_TOKEN,
+        appId: core.getInput('app-id'),
+        privateKey: core.getInput('private-key'),
+      }, core.info)
+    : await resolveIdentity({
+        appId: core.getInput('app-id'),
+        privateKey: core.getInput('private-key'),
+        token: core.getInput('github-token') || process.env.GITHUB_TOKEN,
+        owner: ctx.repo.owner,
+        repo: ctx.repo.repo,
+      }, core.info);
   const token = identity.token;
   // Masked in the log even though nothing prints it. Registering costs nothing
   // and covers the case this cannot audit: a dependency, or a future line here,
   // putting the token into an error message.
   core.setSecret(token);
 
+  const payload: EventPayload = ctx.payload;
+  const trigger = parseTrigger(platform, ctx.eventName, payload);
+
   // Our own comment, come back to us as an event. Only an App can reach this:
   // `GITHUB_TOKEN` activity never starts a workflow run, so the default path is
-  // loop-immune by construction and the upgrade is what needs the guard.
-  if (identity.login && ctx.payload.comment?.user?.login === identity.login) {
+  // loop-immune by construction and the upgrade is what needs the guard. A
+  // Forgejo bot user has no such protection either: its comments start runs.
+  if (identity.login && trigger.actor === identity.login) {
     core.info(`Ignoring an event caused by ${identity.login} itself`);
     return;
   }
-  const prNumber =
-    Number(core.getInput('pr-number')) ||
-    ctx.payload.pull_request?.number ||
-    ctx.payload.issue?.number;
+  if (trigger.skip) {
+    core.info(`Ignoring this event: ${trigger.skip}`);
+    return;
+  }
+  const prNumber = Number(core.getInput('pr-number')) || trigger.prNumber;
   if (!prNumber) throw new Error('no pull request in context; pass pr-number');
 
   /**
@@ -275,23 +294,13 @@ async function main() {
    * installation whose App is `acme-review` answers to `@acme-review` and to
    * nothing else.
    */
-  const commentBody = (ctx.payload.comment as { body?: string } | undefined)?.body;
-  const command = commentBody ? parseDirective(commentBody, identity.login) : null;
+  const command = trigger.comment?.body ? parseDirective(trigger.comment.body, identity.login) : null;
 
   if (command) {
     const say = async (text: string) => {
-      const c = ctx.payload.comment as { id?: number; in_reply_to_id?: number } | undefined;
-      const kit = github.getOctokit(token, { baseUrl: apiBaseUrl() });
-      if (ctx.eventName === 'pull_request_review_comment' && c?.id) {
-        await kit.rest.pulls.createReplyForReviewComment({
-          owner: ctx.repo.owner, repo: ctx.repo.repo, pull_number: prNumber,
-          comment_id: c.in_reply_to_id ?? c.id, body: text,
-        });
-      } else {
-        await kit.rest.issues.createComment({
-          owner: ctx.repo.owner, repo: ctx.repo.repo, issue_number: prNumber, body: text,
-        });
-      }
+      await createPlatform(platform, {
+        token, owner: ctx.repo.owner, repo: ctx.repo.repo, selfLogin: identity.login,
+      }).postComment(prNumber, text, trigger.threadRootId);
     };
 
     core.info(`Command: ${command.name}`);
@@ -301,7 +310,7 @@ async function main() {
         return;
       case 'review':
       case 'full-review':
-        await standalone(token, prNumber, identity.login, command.name === 'full-review');
+        await standalone(platform, token, prNumber, identity.login, command.name === 'full-review');
         return;
       case 'resolve':
       case 'ignore':
@@ -333,26 +342,23 @@ async function main() {
    * check below refuses to run a review for a reply event at all — an event
    * this build cannot answer must end in nothing happening, not in a review.
    */
-  const isReplyEvent = ctx.eventName === 'pull_request_review_comment';
-  const replyTo = isReplyEvent
-    ? (ctx.payload.comment as { in_reply_to_id?: number } | undefined)?.in_reply_to_id
-    : undefined;
+  if (trigger.startsThread) {
+    core.info('A new review comment, not a reply to one. Nothing to answer.');
+    return;
+  }
 
-  if (isReplyEvent) {
-    if (!replyTo) {
-      core.info('A new review comment, not a reply to one. Nothing to answer.');
-      return;
-    }
+  if (trigger.answer) {
     core.info('Answering a reply');
     const { runRespond } = await import('./respond.js');
     const out = await runRespond({
       token,
+      platform,
       selfLogin: identity.login,
       owner: ctx.repo.owner,
       repo: ctx.repo.repo,
       prNumber,
       workspace: core.getInput('workspace') || process.env.GITHUB_WORKSPACE || process.cwd(),
-      onlyThreadRootId: replyTo,
+      triggerCommentId: trigger.answer.commentId,
       log: core.info,
     });
     core.setOutput('answered', String(out.answered));
@@ -387,6 +393,11 @@ async function main() {
   }
 
   const daemonUrl = core.getInput('daemon-url') || envAny('DAEMON_URL');
+  if (daemonUrl && platform === 'forgejo') {
+    // The daemon speaks GitHub's API end to end. Running the pipeline in the job
+    // is the supported path on Forgejo.
+    throw new Error('daemon-url is not supported on Forgejo. Remove it to run the review in the job.');
+  }
   if (daemonUrl) {
     core.info(`Delegating to the daemon at ${daemonUrl}`);
     // A comment is handled as a conversation turn; it may or may not review.
@@ -395,7 +406,7 @@ async function main() {
     return;
   }
   core.info('No daemon-url set; running the pipeline in this job');
-  await standalone(token, prNumber, identity.login);
+  await standalone(platform, token, prNumber, identity.login);
 }
 
 main().catch((err) => {

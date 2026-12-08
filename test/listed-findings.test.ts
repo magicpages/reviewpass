@@ -4,7 +4,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GitHubClient, FINDING_MARKER } from '../src/github/client.js';
+import { GitHubClient } from '../src/github/client.js';
+import { FINDING_MARKER } from '../src/platform/common.js';
 import { renderCheckVerdict, renderReviewSummary, renderWalkthrough } from '../src/review/render.js';
 import type { Finding, PullRequestContext, ReviewResult } from '../src/types.js';
 

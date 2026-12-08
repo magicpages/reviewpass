@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { loadConfig, envAny, type ReviewpassConfig } from './config/index.js';
 import { ModelClient } from './model/client.js';
 import { blockerFor } from './model/blocked.js';
-import { GitHubClient, type ReviewPlan } from './github/client.js';
+import type { ReviewPlan } from './platform/common.js';
 import { selectFiles, groupFiles } from './context/select.js';
 import { mineInstructions, rulesFor } from './context/instructions.js';
 import { gatherContext, describeBackend, contextBudgetFor, filesNamedIn } from './context/retrieve.js';
@@ -13,7 +13,8 @@ import { buildIndex, listSourceFiles } from './graph/index.js';
 import { runTools, toolFindingsFor , typeStrictness, testedSymbols, requiredSchemaFields } from './context/tools.js';
 import { scopesFor, type RecordedFinding } from './store/common.js';
 import { FileLearningStore } from './store/file-learnings.js';
-import { deriveMemory } from './store/derive.js';
+import type { Platform, PlatformKind } from './platform/index.js';
+import { createPlatform } from './platform/select.js';
 
 import type { KnowledgeStore } from './store/knowledge.js';
 import { rerankOverChange } from './store/rerank.js';
@@ -95,16 +96,17 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, i: number
 }
 
 /** Anything that can supply changes and accept a review. */
-export type ReviewSource = Pick<GitHubClient,
+export type ReviewSource = Pick<Platform,
   'loadPullRequest' | 'loadExistingReview' | 'planComments' | 'currentHeadSha' |
   'submitReview' | 'upsertWalkthrough' | 'resolveThreads' | 'dismissStaleReviews' |
-  'isStillOpen' | 'renewAuth'>
-  & { raw?: unknown };
+  'isStillOpen' | 'renewAuth' | 'recallMemory'>;
 
 export interface RunOptions {
   /** Supply changes from somewhere other than a pull request. */
   source?: ReviewSource;
   token: string;
+  /** Which host the pull request lives on. GitHub unless told otherwise. */
+  platform?: PlatformKind;
   /** The login the token posts as, e.g. `reviewpass[bot]`. */
   selfLogin?: string;
   /**
@@ -242,7 +244,9 @@ export async function runReview(opts: RunOptions): Promise<RunOutcome> {
 
   // The source varies (a pull request, a local git range); the review does not.
   const gh = opts.source
-    ?? new GitHubClient(opts.token, owner, repo, opts.selfLogin, opts.renewToken);
+    ?? createPlatform(opts.platform ?? 'github', {
+      token: opts.token, owner, repo, selfLogin: opts.selfLogin, renew: opts.renewToken,
+    });
   const model = new ModelClient(cfg);
 
   const pr = await gh.loadPullRequest(
@@ -412,9 +416,7 @@ export async function runReview(opts: RunOptions): Promise<RunOutcome> {
   // Cross-pull-request memory, read back from the pull requests themselves.
   // Costs about a second and a handful of API points, and needs no storage —
   // see store/derive.ts for why every place to keep a second copy is worse.
-  const recalled = gh.raw
-    ? await deriveMemory(gh.raw as Parameters<typeof deriveMemory>[0], owner, repo, { log: (m) => log.info(m) })
-    : { rejected: new Set<string>(), learnings: [] as { content: string; sourcePr: number; path?: string }[] };
+  const recalled = await gh.recallMemory({ log: (m) => log.info(m) });
   const rejected = new Set<string>([
     ...(store?.rejectedFingerprints(scopes) ?? []),
     ...recalled.rejected,
