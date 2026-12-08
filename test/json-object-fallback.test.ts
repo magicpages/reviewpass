@@ -172,6 +172,7 @@ test('a temperature is kept when dropping it was not what the provider wanted', 
     assert.equal(bodies.length, 2, 'one retry without the temperature, then the real failure');
     await assert.rejects(client.json(messages, FINDINGS_SCHEMA, opts));
     assert.equal(bodies[2]!.temperature, 0.1, 'a retry that also failed proves nothing about temperature');
+    assert.ok(!('temperature' in bodies[3]!), 'so the next call tries without it again');
 
     await assert.rejects(client.json(messages, FINDINGS_SCHEMA, { model: 'bad-request/model', temperature: 0.1 }));
     assert.equal(bodies.length, 5, 'only OpenRouter\'s 404 means no provider; a 400 is not retried');
