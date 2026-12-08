@@ -39,6 +39,7 @@ function source(files: ChangedFile[], openFindings: number, resolves: number) {
     dismissStaleReviews: async () => 0,
     isStillOpen: async () => true,
     renewAuth: async () => false,
+    recallMemory: async () => ({ rejected: new Set<string>(), learnings: [] }),
   };
   return { src, posted };
 }

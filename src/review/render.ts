@@ -1,5 +1,5 @@
 import type { Finding, PullRequestContext, ReviewResult } from '../types.js';
-import { FINDING_MARKER, WALKTHROUGH_MARKER } from '../github/client.js';
+import { FINDING_MARKER, WALKTHROUGH_MARKER } from '../platform/common.js';
 
 /**
  * Presentation.

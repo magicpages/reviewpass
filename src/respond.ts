@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadConfig } from './config/index.js';
 import { ModelClient } from './model/client.js';
-import { GitHubClient, type Rebuttal } from './github/client.js';
+import type { Rebuttal } from './platform/common.js';
+import type { PlatformKind } from './platform/index.js';
+import { createPlatform } from './platform/select.js';
 import { buildIndex } from './graph/index.js';
 import { filesNamedIn } from './context/retrieve.js';
 import {
@@ -22,13 +24,14 @@ import {
 
 export interface RespondOptions {
   token: string;
+  platform?: PlatformKind;
   selfLogin?: string;
   owner: string;
   repo: string;
   prNumber: number;
   workspace: string;
-  /** Answer only this thread, when a single reply triggered the run. */
-  onlyThreadRootId?: number;
+  /** The comment that triggered the run: answer only its thread. Omitted, every unanswered thread is answered. */
+  triggerCommentId?: number;
   dryRun?: boolean;
   log?: (m: string) => void;
 }
@@ -52,8 +55,15 @@ export interface RespondOutcome {
  * thread and is remembered, so the finding is not raised again; a hold keeps
  * it open and says why.
  */
-export function actionFor(outcome: 'fixed' | 'concede' | 'hold'): { reply: boolean; resolve: boolean; remember: boolean } {
-  return { reply: outcome !== 'fixed', resolve: outcome !== 'hold', remember: outcome === 'concede' };
+export function actionFor(
+  outcome: 'fixed' | 'concede' | 'hold',
+  canResolve = true,
+): { reply: boolean; resolve: boolean; remember: boolean } {
+  return {
+    reply: outcome !== 'fixed' || !canResolve,
+    resolve: outcome !== 'hold' && canResolve,
+    remember: outcome === 'concede',
+  };
 }
 
 /**
@@ -82,11 +92,14 @@ export async function runRespond(opts: RespondOptions): Promise<RespondOutcome> 
   const log = opts.log ?? ((m: string) => console.error(m));
   const cfg = loadConfig(opts.workspace);
   const model = new ModelClient(cfg);
-  const gh = new GitHubClient(opts.token, opts.owner, opts.repo, opts.selfLogin);
+  const gh = createPlatform(opts.platform ?? 'github', {
+    token: opts.token, owner: opts.owner, repo: opts.repo, selfLogin: opts.selfLogin,
+  });
 
   let open = await gh.openRebuttals(opts.prNumber);
-  if (opts.onlyThreadRootId) {
-    open = open.filter((r) => r.rootCommentId === opts.onlyThreadRootId);
+  if (opts.triggerCommentId) {
+    const id = opts.triggerCommentId;
+    open = open.filter((r) => r.rootCommentId === id || r.replies.some((c) => c.id === id));
   }
   if (!open.length) {
     log('No unanswered replies.');
@@ -176,8 +189,10 @@ export async function runRespond(opts: RespondOptions): Promise<RespondOutcome> 
 
       if (opts.dryRun) continue;
 
-      const action = actionFor(decision.outcome);
-      if (action.reply) await gh.replyInThread(opts.prNumber, r.rootCommentId, decision.reply);
+      const action = actionFor(decision.outcome, gh.canResolveThreads);
+      // "Fixed" is confirmed by resolving the thread. Where a thread cannot be
+      // resolved, silence would leave it looking unanswered, so the confirmation is written.
+      if (action.reply) await gh.replyInThread(opts.prNumber, r, decision.reply || 'Confirmed fixed.');
 
       // Both a fix and a concession close the thread; only one of them means
       // the finding was wrong.

@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { runReview } from './pipeline.js';
 import { LocalSource } from './local/source.js';
-import { renderFinding } from './github/client.js';
+import { renderFinding } from './platform/common.js';
 import { loadApiKeyFromFd } from './config/index.js';
 import { importLearnings } from './store/import.js';
 
